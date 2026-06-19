@@ -1,0 +1,190 @@
+namespace: mongodb
+
+stack:
+  defines: runnable
+  inherits: mongodb/base
+  metadata:
+    name: MongoDB Standalone Stack
+    description: |
+      Production-oriented standalone MongoDB deployment with persistent storage, private networking, and authentication enabled by a generated root password. For stable production credentials, inherit this stack and set mongo-init-password with secret("mongodb-root-password") or another plain secret name; do not declare MANIFEST secrets in the base template.
+    tags: mongodb, database, nosql, standalone, production
+    website: https://www.mongodb.com/
+    source: https://github.com/mongodb/mongo
+    publisher: monk.io
+    icon: https://www.mongodb.com/assets/images/global/favicon.ico
+    private: false
+  variables:
+    mongo-init-username:
+      type: string
+      env: MONGO_INITDB_ROOT_USERNAME
+      value: admin
+      description: MongoDB root username used by the standalone stack.
+    mongo-init-password:
+      type: string
+      env: MONGO_INITDB_ROOT_PASSWORD
+      value: <- random-uuid
+      description: Sensitive MongoDB root password. This stack generates an ephemeral password for self-contained deployment; inheriting production templates must set this with secret("mongodb-root-password") or another plain secret name.
+    storage-volume-name:
+      type: string
+      value: mongodb-stack
+      description: Name of the Monk volume subdirectory used for persistent data in the standalone stack.
+  services:
+    mongodb:
+      container: mongodb
+      port: <- $mongo-port
+      protocol: tcp
+      description: Private MongoDB TCP endpoint for trusted Monk connections. It is not published locally and has no ingress route by default.
+
+stack-local-mongodb:
+  defines: runnable
+  inherits: mongodb/base
+  metadata:
+    name: MongoDB Standalone Local Server
+    description: |
+      MongoDB server used by the local standalone verification flavor. It keeps MongoDB private on the Monk network and uses a separate connected HTTP health workload for local proof.
+    tags: mongodb, database, nosql, standalone, local
+    website: https://www.mongodb.com/
+    source: https://github.com/mongodb/mongo
+    publisher: monk.io
+    icon: https://www.mongodb.com/assets/images/global/favicon.ico
+    private: false
+  variables:
+    storage-volume-name:
+      type: string
+      value: mongodb-stack-local
+      description: Name of the Monk volume subdirectory used for persistent data in the local standalone flavor.
+  services:
+    mongodb:
+      container: mongodb
+      port: <- $mongo-port
+      protocol: tcp
+      description: Private MongoDB TCP endpoint used by the connected local standalone health workload.
+
+stack-local-health:
+  defines: runnable
+  metadata:
+    name: MongoDB Standalone Local Health
+    description: |
+      Local HTTP health workload for the standalone MongoDB flavor. It reads MongoDB connection details from Monk connections and returns HTTP 200 from /health only after MongoDB accepts a ping command.
+    tags: mongodb, healthcheck, standalone, local
+    website: https://www.mongodb.com/
+    source: https://github.com/mongodb/mongo
+    publisher: monk.io
+    icon: https://www.mongodb.com/assets/images/global/favicon.ico
+    private: false
+  variables:
+    mongodb-host:
+      type: string
+      env: MONGODB_HOST
+      value: <- connection-hostname("mongodb")
+      description: MongoDB hostname read from the Monk connection.
+    mongodb-port:
+      type: int
+      env: MONGODB_PORT
+      value: <- connection-port("mongodb")
+      description: MongoDB port read from the Monk connection.
+    health-port:
+      type: int
+      env: HEALTH_PORT
+      value: 8090
+      description: HTTP health service port inside the health container.
+    health-host-port:
+      type: int
+      value: 8100
+      description: Non-privileged host port published by the local standalone health endpoint.
+  containers:
+    health:
+      image: python
+      image-tag: 3.13-alpine
+      restart: unless-stopped
+      bash: |
+        python - <<'PY'
+        import os
+        import socket
+        import struct
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        host = os.environ.get("MONGODB_HOST", "127.0.0.1")
+        port = int(os.environ.get("MONGODB_PORT", "27017"))
+        health_port = int(os.environ.get("HEALTH_PORT", "8090"))
+
+        def cstring(value):
+            return value.encode() + b"\x00"
+
+        def bson_doc(items):
+            body = b""
+            for key, value in items:
+                if isinstance(value, int):
+                    body += b"\x10" + cstring(key) + struct.pack("<i", value)
+                elif isinstance(value, str):
+                    data = value.encode() + b"\x00"
+                    body += b"\x02" + cstring(key) + struct.pack("<i", len(data)) + data
+            return struct.pack("<i", len(body) + 5) + body + b"\x00"
+
+        def ping_mongodb():
+            doc = bson_doc([("ping", 1), ("$db", "admin")])
+            body = struct.pack("<i", 0) + b"\x00" + doc
+            message = struct.pack("<iiii", len(body) + 16, 1, 0, 2013) + body
+            with socket.create_connection((host, port), timeout=2) as conn:
+                conn.settimeout(2)
+                conn.sendall(message)
+                header = conn.recv(16)
+                if len(header) != 16:
+                    return False
+                length = struct.unpack("<i", header[:4])[0]
+                payload = conn.recv(max(0, length - 16))
+                return b"ok\x00" in payload and b"errmsg\x00" not in payload
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/health":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                try:
+                    ok = ping_mongodb()
+                except Exception:
+                    ok = False
+                self.send_response(200 if ok else 503)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}\n' if ok else b'{"status":"error"}\n')
+
+            def log_message(self, fmt, *args):
+                return
+
+        HTTPServer(("0.0.0.0", health_port), Handler).serve_forever()
+        PY
+  services:
+    health:
+      container: health
+      port: <- $health-port
+      protocol: tcp
+      publish: true
+      host-port: <- $health-host-port
+      description: Published local HTTP endpoint for standalone verification.
+  connections:
+    mongodb:
+      runnable: mongodb/stack-local-mongodb
+      service: mongodb
+  depends:
+    wait-for:
+      runnables:
+        - mongodb/stack-local-mongodb
+      timeout: 120
+
+stack-local:
+  defines: process-group
+  metadata:
+    name: MongoDB Standalone Local Stack
+    description: |
+      Local verification flavor of the standalone MongoDB stack. MongoDB remains private to Monk workloads, while a connected HTTP health endpoint is published on a non-privileged host port for external smoke testing.
+    tags: mongodb, database, nosql, standalone, local
+    website: https://www.mongodb.com/
+    source: https://github.com/mongodb/mongo
+    publisher: monk.io
+    icon: https://www.mongodb.com/assets/images/global/favicon.ico
+    private: false
+  runnable-list:
+    - mongodb/stack-local-mongodb
+    - mongodb/stack-local-health
