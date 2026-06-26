@@ -1,0 +1,70 @@
+namespace: mongodb
+
+base:
+  defines: runnable
+  metadata:
+    name: MongoDB
+    description: |
+      Reusable MongoDB component for Monk application stacks. MongoDB is the runtime data service itself and does not require an external backing database, cache, or queue package. Inherit this runnable from applications that need a private document database with persistent storage on the Monk network.
+    tags: mongodb, database, nosql, document-store, component
+    website: https://www.mongodb.com/
+    source: https://github.com/mongodb/mongo
+    publisher: monk.io
+    icon: https://www.mongodb.com/assets/images/global/favicon.ico
+    private: false
+  variables:
+    mongo-image-tag:
+      type: string
+      value: "8.0"
+      description: Public MongoDB Docker image tag to run from Docker Hub.
+    mongo-port:
+      type: int
+      env: MONGO_PORT
+      value: 27017
+      description: MongoDB TCP port inside the container and Monk network.
+    mongo-init-username:
+      type: string
+      env: MONGO_INITDB_ROOT_USERNAME
+      value: ""
+      description: MongoDB root username. Leave empty only for private local or component examples; protected inheriting templates should set a user with a matching sensitive password.
+    mongo-init-password:
+      type: string
+      env: MONGO_INITDB_ROOT_PASSWORD
+      value: ""
+      description: Sensitive MongoDB root password. Empty disables authentication for private local or component examples; inheriting protected templates must set this with secret("mongodb-root-password") or another plain secret name.
+    mongo-init-database:
+      type: string
+      env: MONGO_INITDB_DATABASE
+      value: admin
+      description: Initial database name passed to the official MongoDB image during first startup.
+    storage-volume-name:
+      type: string
+      value: mongodb
+      description: Name of the Monk volume subdirectory used for persistent MongoDB data.
+  containers:
+    mongodb:
+      image: mongo
+      image-tag: <- $mongo-image-tag
+      paths:
+        - <- `${volume-path}/${storage-volume-name}:/data/db`
+      restart: unless-stopped
+      bash: |
+        /bin/bash -ec '
+        if [ -n "${MONGO_INITDB_ROOT_USERNAME:-}" ] && [ -n "${MONGO_INITDB_ROOT_PASSWORD:-}" ]; then
+          exec docker-entrypoint.sh mongod --bind_ip_all --port "$MONGO_PORT" --auth
+        fi
+        exec docker-entrypoint.sh mongod --bind_ip_all --port "$MONGO_PORT"
+        '
+  services:
+    mongodb:
+      container: mongodb
+      port: <- $mongo-port
+      protocol: tcp
+      description: Private MongoDB TCP endpoint for Monk connections.
+  checks:
+    readiness:
+      code: >-
+        exec("mongodb", "/bin/bash", "-ec", "if [ -n \"$MONGO_INITDB_ROOT_USERNAME\" ] && [ -n \"$MONGO_INITDB_ROOT_PASSWORD\" ]; then mongosh --quiet --host 127.0.0.1 --port \"$MONGO_PORT\" -u \"$MONGO_INITDB_ROOT_USERNAME\" -p \"$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"db.adminCommand({ ping: 1 }).ok\"; else mongosh --quiet --host 127.0.0.1 --port \"$MONGO_PORT\" --eval \"db.adminCommand({ ping: 1 }).ok\"; fi") contains?("1")
+      period: 5
+      initialDelay: 8
+      attempts: 24

@@ -1,0 +1,5 @@
+LOAD monkdb.yaml
+LOAD monkdb-example.yaml
+LOAD monkdb-stack.yaml
+
+ENTRY mongodb/stack-local
