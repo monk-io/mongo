@@ -13,11 +13,6 @@ example-mongodb:
     publisher: monk.io
     icon: https://www.mongodb.com/assets/images/global/favicon.ico
     private: false
-  variables:
-    storage-volume-name:
-      type: string
-      value: mongodb-example
-      description: Name of the Monk volume subdirectory used for persistent data in the component example.
   services:
     mongodb:
       container: mongodb

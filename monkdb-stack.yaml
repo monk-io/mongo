@@ -24,10 +24,6 @@ stack:
       env: MONGO_INITDB_ROOT_PASSWORD
       value: <- random-uuid
       description: Sensitive MongoDB root password. This stack generates an ephemeral password for self-contained deployment; inheriting production templates must set this with secret("mongodb-root-password") or another plain secret name.
-    storage-volume-name:
-      type: string
-      value: mongodb-stack
-      description: Name of the Monk volume subdirectory used for persistent data in the standalone stack.
   services:
     mongodb:
       container: mongodb
@@ -48,11 +44,6 @@ stack-local-mongodb:
     publisher: monk.io
     icon: https://www.mongodb.com/assets/images/global/favicon.ico
     private: false
-  variables:
-    storage-volume-name:
-      type: string
-      value: mongodb-stack-local
-      description: Name of the Monk volume subdirectory used for persistent data in the local standalone flavor.
   services:
     mongodb:
       container: mongodb
