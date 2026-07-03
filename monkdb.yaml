@@ -37,16 +37,13 @@ base:
       env: MONGO_INITDB_DATABASE
       value: admin
       description: Initial database name passed to the official MongoDB image during first startup.
-    storage-volume-name:
-      type: string
-      value: mongodb
-      description: Name of the Monk volume subdirectory used for persistent MongoDB data.
   containers:
     mongodb:
       image: mongo
       image-tag: <- $mongo-image-tag
-      paths:
-        - <- `${volume-path}/${storage-volume-name}:/data/db`
+      mounted-volumes:
+        mongodb-data:
+          path: /data/db
       restart: unless-stopped
       bash: |
         /bin/bash -ec '
@@ -55,6 +52,9 @@ base:
         fi
         exec docker-entrypoint.sh mongod --bind_ip_all --port "$MONGO_PORT"
         '
+  volumes:
+    mongodb-data:
+      kind: local
   services:
     mongodb:
       container: mongodb
